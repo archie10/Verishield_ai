@@ -5,7 +5,7 @@ app = Flask(__name__)
 
 @app.route('/')
 def hello():
-    return "VeriShield AI Backend is Running!"
+    return "VeriShield AI Backend is Running! This is just to check if we are live..."
 
 if __name__ == "__main__":
     # Cloud Run expects the app to listen on PORT
