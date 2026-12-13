@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.env
+
+# Runtime uploads & local caches
+uploads/*
+!uploads/.gitkeep
+.cache/
+
+# Model weights (downloaded from Google Drive at Docker build / runtime; too large for GitHub)
+models/*.pth
+models/*.pt
+models/*.bin
+models/*.safetensors
+!models/labels.json

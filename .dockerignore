@@ -1,0 +1,16 @@
+.git
+.github
+.gitignore
+__pycache__
+*.pyc
+*.pyo
+.venv
+venv
+uploads
+.cache
+models/*.pth
+models/*.pt
+models/*.bin
+models/*.safetensors
+README.md
+cloudbuild.yaml

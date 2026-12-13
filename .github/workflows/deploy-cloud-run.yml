@@ -1,0 +1,69 @@
+name: Deploy to Google Cloud Run (NVIDIA L4 GPU)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  SERVICE_NAME: verishield-sports
+  REGION: us-central1
+  AR_REPO: verishield
+
+jobs:
+  deploy:
+    # Runs automatically once GCP_PROJECT_ID is configured under GitHub Settings -> Variables -> Actions
+    if: ${{ vars.GCP_PROJECT_ID != '' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev --quiet
+
+      - name: Ensure Artifact Registry repository exists
+        run: |
+          gcloud artifacts repositories describe ${{ env.AR_REPO }} \
+            --location=${{ env.REGION }} \
+            --project=${{ vars.GCP_PROJECT_ID }} >/dev/null 2>&1 || \
+          gcloud artifacts repositories create ${{ env.AR_REPO }} \
+            --repository-format=docker \
+            --location=${{ env.REGION }} \
+            --project=${{ vars.GCP_PROJECT_ID }}
+
+      - name: Build and push container image
+        run: |
+          IMAGE="${{ env.REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}"
+          docker build -t "${IMAGE}:${{ github.sha }}" -t "${IMAGE}:latest" .
+          docker push "${IMAGE}:${{ github.sha }}"
+          docker push "${IMAGE}:latest"
+
+      - name: Deploy to Cloud Run (NVIDIA L4 GPU)
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE_NAME }}
+          region: ${{ env.REGION }}
+          image: ${{ env.REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
+          flags: >-
+            --cpu=4
+            --memory=16Gi
+            --gpu=1
+            --gpu-type=nvidia-l4
+            --no-cpu-throttling
+            --min-instances=0
+            --max-instances=3
+            --concurrency=8
+            --port=8080
+            --allow-unauthenticated
+            --set-env-vars=ALLOWED_ORIGINS=https://verishield.ai,https://www.verishield.ai,https://sports.verishield.ai

@@ -1,62 +1,63 @@
-# Multi-stage build for optimized image size
-FROM python:3.10-slim as builder
+# Multi-stage build for Google Cloud Run (NVIDIA L4 GPU)
+FROM python:3.11-slim AS builder
 
-# Set working directory
 WORKDIR /app
 
-# Install build dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
-    git \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements
+# Install into a dedicated venv so non-root runtime user has full read/execute access
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
 COPY requirements.txt .
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt
 
-# Create wheels for faster installation in final stage
-RUN pip install --user --no-cache-dir --compile -r requirements.txt
 
+# Final runtime stage
+FROM python:3.11-slim
 
-# Final stage
-FROM python:3.10-slim
-
-# Set environment variables
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PATH=/root/.local/bin:$PATH \
-    FLASK_APP=app.py
+    PATH="/opt/venv/bin:$PATH" \
+    HF_HOME="/app/.cache/huggingface" \
+    PORT=8080
 
-# Set working directory
 WORKDIR /app
 
-# Install runtime dependencies only
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy Python dependencies from builder
-COPY --from=builder /root/.local /root/.local
+COPY --from=builder /opt/venv /opt/venv
 
-# Create necessary directories
-RUN mkdir -p /app/models /app/uploads /app/static
+RUN mkdir -p /app/models /app/uploads /app/static /app/.cache/huggingface
 
-# Copy application files
 COPY app.py .
 COPY requirements.txt .
+COPY models/labels.json ./models/labels.json
 COPY static/ ./static/
 
-# Create non-root user for security
+# Bake fine-tuned weights and ViT config into the image for fast, reliable Cloud Run cold starts
+ARG PREFETCH_MODEL=true
+ARG GOOGLE_DRIVE_FILE_ID=1rZ94j8-kjbjWqGZ8JXAe_AWmdMNFPMfT
+RUN if [ "$PREFETCH_MODEL" = "true" ]; then \
+      python -c "import gdown; gdown.download('https://drive.google.com/uc?id=${GOOGLE_DRIVE_FILE_ID}', '/app/models/vit_model.pth', quiet=False)" && \
+      python -c "from transformers import AutoConfig; AutoConfig.from_pretrained('google/vit-base-patch16-224')"; \
+    fi
+
+# Non-root user for Cloud Run security
 RUN useradd -m -u 1000 verishield && \
     chown -R verishield:verishield /app
 
 USER verishield
 
-# Expose port
 EXPOSE 8080
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8080/health').read()" || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://localhost:{os.environ.get(\"PORT\", \"8080\")}/health').read()" || exit 1
 
-# Run the application
-CMD ["python", "app.py"]
+# Single Gunicorn worker with 8 threads keeps one GPU model copy in VRAM while handling concurrent requests
+CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT:-8080} --workers 1 --threads 8 --timeout 0 --preload app:app"]
