@@ -1,5 +1,6 @@
 import json
 import os
+import traceback
 import torch
 import gdown
 from PIL import Image
@@ -88,7 +89,10 @@ def load_model():
         id2label = load_label_map(num_labels)
         label2id = {v: k for k, v in id2label.items()}
 
-        config = AutoConfig.from_pretrained(BASE_MODEL_NAME)
+        try:
+            config = AutoConfig.from_pretrained(BASE_MODEL_NAME, local_files_only=True)
+        except Exception:
+            config = AutoConfig.from_pretrained(BASE_MODEL_NAME)
         config.id2label = id2label
         config.label2id = label2id
 
@@ -120,7 +124,7 @@ def classify_image(image_source):
         pixel_values = image_transform(image).unsqueeze(0).to(device)
         
         # Run inference
-        with torch.no_grad():
+        with torch.inference_mode():
             outputs = model(pixel_values=pixel_values)
             logits = outputs.logits
         
@@ -150,6 +154,7 @@ def classify_image(image_source):
         }
     except Exception as e:
         print(f"Error during classification: {str(e)}")
+        traceback.print_exc()
         return None
 
 @app.route('/')
@@ -205,7 +210,7 @@ def health():
     }), 200 if loaded else 503
 
 
-# Load model automatically on import for WSGI servers (gunicorn --preload)
+# Load model automatically on import inside each WSGI worker (avoid gunicorn --preload with CUDA)
 if os.environ.get('SKIP_MODEL_LOAD', '0') != '1':
     if not load_model():
         print("⚠️ Warning: Model failed to load. API will return errors for classification requests.")
